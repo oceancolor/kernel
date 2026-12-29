@@ -95,7 +95,8 @@
 - **补充（无 UART RX 也可用的控制路径）**：
   - 能力委托 `Broker::delegate(parent, new_owner, perms)`：权限只能收窄不能提权，支持多级委托，撤销父能力级联撤销所有子能力并释放引脚，父与子共享同一物理引脚。
   - 动作计划执行器 `src/action.rs`：`{cap, op, arg, delay_ticks}` 步骤按 tick 推进，全部经 `Broker::call` 受权限/引脚互斥/速率限制约束。
-  - `tools/nl_plan.py`：自然语言编译成动作计划写入 ELF 的 `PLAN_BLOB` 符号并重打包烧录（无命令通道也能闭环，USB-TTL 到货前过渡方案）。
+  - `tools/nl_plan.py`：自然语言编译成动作计划写入 ELF 的 `PLAN_BLOB` 符号并重打包烧录（无命令通道也能闭环，USB-TTL 到货前过渡方案）。支持 `--loop`、`--dry-run`、`--no-flash` 与 115200 降速重试；真机已验证 `闪三下然后半亮` 输出 8 行 `PLAN 0..7 OK`、`EXCEPTION=0`、`PANIC=0`。
+  - **关键坑（已修复）**：后补丁写入的 `PLAN_BLOB` 必须声明为 `static mut`——若用不可变 `static`，LLVM 会在编译期按初始值（`count=0`）把 `parse_blob` 常量折叠成 `None`，运行时不读补丁字节。同时任务栈由 1 KiB 扩至 4 KiB、`plan_buf` 改为静态缓冲，避免深栈帧溢出 `.bss` 污染相邻 `.rodata`。
 
 ### 网络栈纯软件层（已完成，不依赖 Wi-Fi 驱动）
 

@@ -92,6 +92,7 @@ impl Default for PlanRunner {
 /// Parse the flash-patched plan blob:
 /// magic "AGPLAN01" (8B) | count u16 LE (2B) | repeat u8 (1B) | entries (12B each)
 /// entry = cap u16 LE, op u8 (0=R,1=W,2=X), 1B pad, arg u32 LE, delay u32 LE.
+#[inline(never)]
 pub fn parse_blob(blob: &[u8], out: &mut [Action; MAX_STEPS]) -> Option<(usize, bool)> {
     if blob.len() < 11 || &blob[0..8] != b"AGPLAN01" {
         return None;
@@ -187,4 +188,10 @@ mod tests {
         assert!(parse_blob(&blob, &mut actions).is_none());
     }
 
+    #[test]
+    fn parse_real_nl_plan_blob() {
+        const B: [u8; 107] = [65,71,80,76,65,78,48,49,8,0,0,3,0,2,0,232,3,0,0,1,0,0,0,3,0,1,0,100,0,0,0,16,0,0,0,3,0,1,0,0,0,0,0,16,0,0,0,3,0,1,0,100,0,0,0,16,0,0,0,3,0,1,0,0,0,0,0,16,0,0,0,3,0,1,0,100,0,0,0,16,0,0,0,3,0,1,0,0,0,0,0,16,0,0,0,3,0,1,0,50,0,0,0,50,0,0,0];
+        let mut out = [default_action(); MAX_STEPS];
+        assert_eq!(parse_blob(&B, &mut out), Some((8, false)));
+    }
 }

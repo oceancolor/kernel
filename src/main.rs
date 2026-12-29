@@ -39,7 +39,7 @@ use cap::{Perm, Resource};
 use sched::{State, Scheduler, MAX_TASKS};
 
 #[cfg(not(test))]
-const STACK_WORDS: usize = 256; // 1 KiB per task
+const STACK_WORDS: usize = 1024; // 4 KiB per task (deep broker/abi frames)
 
 #[cfg(not(test))]
 #[derive(Clone, Copy)]
@@ -50,6 +50,9 @@ struct AlignedStack([u32; STACK_WORDS]);
 #[cfg(not(test))]
 static mut TASK_STACKS: [AlignedStack; MAX_TASKS] =
     [AlignedStack([0; STACK_WORDS]); MAX_TASKS];
+
+#[cfg(not(test))]
+static mut PLAN_BUF: [action::Action; action::MAX_STEPS] = [action::default_action(); action::MAX_STEPS];
 #[cfg(not(test))]
 static mut SCHED: Scheduler = Scheduler::new();
 #[cfg(not(test))]
@@ -196,7 +199,7 @@ fn dispatch_batch(caller: u8, frames: &[&[u8]]) {
 #[no_mangle]
 #[used]
 #[link_section = ".rodata.plan"]
-pub static PLAN_BLOB: [u8; 11 + 12 * action::MAX_STEPS] = {
+pub static mut PLAN_BLOB: [u8; 11 + 12 * action::MAX_STEPS] = {
     let mut a = [0u8; 11 + 12 * action::MAX_STEPS];
     a[0] = b'A'; a[1] = b'G'; a[2] = b'P'; a[3] = b'L';
     a[4] = b'A'; a[5] = b'N'; a[6] = b'0'; a[7] = b'1';
@@ -211,12 +214,12 @@ fn task_loop(id: usize) -> ! {
     let mut rx = [0u8; 64];
     let mut rx_len = 0usize;
     let mut host_hold = 0u32;
-    let mut plan_buf = [action::default_action(); action::MAX_STEPS];
+    let plan_buf = unsafe { &mut *core::ptr::addr_of_mut!(PLAN_BUF) };
     plan_buf[..20].copy_from_slice(&action::default_plan());
     let mut count = 20usize;
     let mut repeat = true;
     let mut custom_plan = false;
-    if let Some((c, r)) = action::parse_blob(&PLAN_BLOB, &mut plan_buf) {
+    if let Some((c, r)) = action::parse_blob(unsafe { &*core::ptr::addr_of!(PLAN_BLOB) }, plan_buf) {
         count = c;
         repeat = r;
         custom_plan = true;

@@ -211,6 +211,7 @@ def main() -> int:
     ap.add_argument("--port", default="COM4")
     ap.add_argument("--baud", default="460800")
     ap.add_argument("--dry-run", action="store_true", help="print steps without flashing")
+    ap.add_argument("--no-flash", action="store_true", help="patch and pack image but skip flashing")
     args = ap.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -246,6 +247,9 @@ def main() -> int:
         check=True,
         cwd=root,
     )
+    if args.no_flash:
+        print(f"image ready at {bin_dst}")
+        return 0
     for baud in [args.baud, "115200"]:
         r = subprocess.run(
             [
