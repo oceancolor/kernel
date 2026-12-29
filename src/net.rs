@@ -8,6 +8,8 @@
 
 pub mod arp;
 pub mod dhcp;
+pub mod dns;
+pub mod http;
 pub mod ipv4;
 pub mod tcp;
 pub mod udp;
@@ -161,7 +163,7 @@ impl NetStack {
         if port == 0 {
             return None;
         }
-        for (i, s) in self.udp_slots.iter().enumerate() {
+        for (_i, s) in self.udp_slots.iter().enumerate() {
             if s.local_port == port {
                 return None;
             }

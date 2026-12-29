@@ -101,7 +101,9 @@
 
 - `src/net/`：`ipv4.rs`（头编解码 + Internet 校验和）、`arp.rs`（以太网帧、ARP 请求/应答、8 项 ARP 缓存）、`udp.rs`（带伪首部校验和的编解码）、`dhcp.rs`（Discover→Offer→Request→ACK→租约续期客户端状态机）、`tcp.rs`（段编解码 + 客户端状态机：三次握手、数据收发、主动/被动关闭、超时重传、TIME_WAIT）。
 - `src/net.rs`：`NetStack` 集成 ARP 解析、IPv4 收发、ICMP ping 应答、UDP socket 绑定/收发队列、DHCP 自动配 IP/掩码/网关，以及 `TcpSegment` 封装发送；驱动侧只需喂 `receive_frame()`、取 `next_tx_frame()`。
-- 全部 `no_std`、定长缓冲无堆分配；宿主 16 项单元测试全部通过（覆盖 ARP 请求应答→UDP 收发、ping 应答、DHCP 全流程、TCP 握手/重传/双端关闭、坏校验和拒绝）。测试过程中修复了 TCP `parse` 只对头部算校验和而漏 payload 的缺陷。
+- `src/net/dns.rs`：DNS A 查询构造与压缩名称解码（防指针环）、响应解析（CNAME 后 A 记录、TTL、NXDOMAIN 错误码与事务 ID 校验）。
+- `src/net/http.rs`：HTTP/1.1 请求构造与增量响应解析（`Content-Length`、`chunked`、EOF-delimited 三种 body），`HttpSession` 绑定 `TcpConnection` 完成握手→发请求→收响应→关闭全流程。
+- 全部 `no_std`、定长缓冲无堆分配；宿主 **21 项单元测试**全部通过（覆盖 ARP/UDP/ping/DHCP、TCP 握手重传双端关闭、DNS 压缩指针与防环、HTTP 分段/分块/EOF 响应、DNS→HTTP 端到端串联）。测试过程修复了 TCP `parse` 漏算 payload 校验和、HTTP close-delimited body 漏拷贝数据两处缺陷。
 
 ### M5 — 传感器与执行器
 
