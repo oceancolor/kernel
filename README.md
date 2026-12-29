@@ -92,6 +92,16 @@
 - `tools/agent_bridge.py`：JSON tool schema（`--schema`）、本地自然语言映射（`--once "点亮灯"`）、单次/交互/演示模式（`--demo`）、`--dry-run` 预览、JSONL 审计日志（`build/agent_audit.jsonl`）、`--qemu` 端到端模式。
 - 验收：`python tools/agent_bridge.py --qemu --demo` 10 条帧全部 `OK:0`，审计日志正确；`--dry-run` 与自然语言映射通过。
 - **未决**：真机 CH343 的 TX 信号已确认到达 GPIO20 焊盘（连续零字节采样 `179991/200000` 为低），UART 内部 loopback 也正常，QEMU 命令路径完全正常，但真机 UART0 RX FIFO 收不到主机字节；作为独立问题继续排查时钟/波特率或 CH343 交互。
+- **补充（无 UART RX 也可用的控制路径）**：
+  - 能力委托 `Broker::delegate(parent, new_owner, perms)`：权限只能收窄不能提权，支持多级委托，撤销父能力级联撤销所有子能力并释放引脚，父与子共享同一物理引脚。
+  - 动作计划执行器 `src/action.rs`：`{cap, op, arg, delay_ticks}` 步骤按 tick 推进，全部经 `Broker::call` 受权限/引脚互斥/速率限制约束。
+  - `tools/nl_plan.py`：自然语言编译成动作计划写入 ELF 的 `PLAN_BLOB` 符号并重打包烧录（无命令通道也能闭环，USB-TTL 到货前过渡方案）。
+
+### 网络栈纯软件层（已完成，不依赖 Wi-Fi 驱动）
+
+- `src/net/`：`ipv4.rs`（头编解码 + Internet 校验和）、`arp.rs`（以太网帧、ARP 请求/应答、8 项 ARP 缓存）、`udp.rs`（带伪首部校验和的编解码）、`dhcp.rs`（Discover→Offer→Request→ACK→租约续期客户端状态机）、`tcp.rs`（段编解码 + 客户端状态机：三次握手、数据收发、主动/被动关闭、超时重传、TIME_WAIT）。
+- `src/net.rs`：`NetStack` 集成 ARP 解析、IPv4 收发、ICMP ping 应答、UDP socket 绑定/收发队列、DHCP 自动配 IP/掩码/网关，以及 `TcpSegment` 封装发送；驱动侧只需喂 `receive_frame()`、取 `next_tx_frame()`。
+- 全部 `no_std`、定长缓冲无堆分配；宿主 16 项单元测试全部通过（覆盖 ARP 请求应答→UDP 收发、ping 应答、DHCP 全流程、TCP 握手/重传/双端关闭、坏校验和拒绝）。测试过程中修复了 TCP `parse` 只对头部算校验和而漏 payload 的缺陷。
 
 ### M5 — 传感器与执行器
 

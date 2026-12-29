@@ -30,6 +30,8 @@ pub struct Capability {
     pub resource: Resource,
     pub owner: u8,
     pub perms: u8,
+    pub rate: u8,
+    pub parent: u16, // 0 for root grant, else the delegating capability id
     pub revoked: bool,
 }
 
@@ -50,12 +52,8 @@ impl CapTable {
 
     /// Grant exclusive ownership of a resource to one task.
     pub fn grant(&mut self, resource: Resource, owner: u8, perms: u8) -> Option<u16> {
-        for slot in self.caps.iter() {
-            if let Some(c) = slot {
-                if c.resource == resource && !c.revoked {
-                    return None; // already owned
-                }
-            }
+        if self.has_active_resource(resource) {
+            return None; // already owned
         }
         let idx = self.caps.iter().position(|c| c.is_none())?;
         let id = self.next_id;
@@ -65,9 +63,74 @@ impl CapTable {
             resource,
             owner,
             perms,
+            rate: 0,
+            parent: 0,
             revoked: false,
         });
         Some(id)
+    }
+
+    fn has_active_resource(&self, resource: Resource) -> bool {
+        self.caps
+            .iter()
+            .flatten()
+            .any(|c| c.resource == resource && !c.revoked)
+    }
+
+    /// Derive a sub-capability on the same resource with a subset of
+    /// permissions, owned by `new_owner`. Authority cannot be escalated.
+    pub fn delegate(&mut self, parent_id: u16, new_owner: u8, perms: u8) -> Option<u16> {
+        let parent = self.find(parent_id)?;
+        if parent.revoked || perms == 0 || (perms & !parent.perms) != 0 {
+            return None;
+        }
+        let resource = parent.resource;
+        let idx = self.caps.iter().position(|c| c.is_none())?;
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.caps[idx] = Some(Capability {
+            id,
+            resource,
+            owner: new_owner,
+            perms,
+            rate: 0,
+            parent: parent_id,
+            revoked: false,
+        });
+        Some(id)
+    }
+
+    /// Root ancestor id of a capability lineage (for shared pin ownership).
+    pub fn root_of(&self, id: u16) -> u16 {
+        let mut cur = id;
+        for _ in 0..MAX_CAPS {
+            match self.find(cur) {
+                Some(c) if c.parent != 0 => cur = c.parent,
+                _ => return cur,
+            }
+        }
+        cur
+    }
+
+    /// Per-tick rate limit accounting (indexed by capability slot, not raw id).
+    pub fn charge_rate(&mut self, id: u16, max_rate: u8) -> bool {
+        match self.find_mut(id) {
+            Some(c) if !c.revoked => {
+                if c.rate >= max_rate {
+                    false
+                } else {
+                    c.rate += 1;
+                    true
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub fn reset_rates(&mut self) {
+        for slot in self.caps.iter_mut().flatten() {
+            slot.rate = 0;
+        }
     }
 
     pub fn check(&self, id: u16, caller: u8, need: Perm) -> bool {
@@ -81,13 +144,39 @@ impl CapTable {
         self.find(id).map(|c| c.resource)
     }
 
+    pub fn is_active(&self, id: u16) -> bool {
+        self.find(id).map(|c| !c.revoked).unwrap_or(false)
+    }
+
+    /// Revoke a capability and cascade to all delegated descendants.
     pub fn revoke(&mut self, id: u16) -> bool {
-        match self.find_mut(id) {
-            Some(c) => {
-                c.revoked = true;
-                true
+        if self.find_mut(id).is_none() {
+            return false;
+        }
+        if let Some(c) = self.find_mut(id) {
+            c.revoked = true;
+        }
+        loop {
+            let mut changed = false;
+            let mut to_revoke = [0u16; MAX_CAPS];
+            let mut n = 0usize;
+            for slot in self.caps.iter().flatten() {
+                if !slot.revoked
+                    && self.find(slot.parent).map(|p| p.revoked).unwrap_or(false)
+                {
+                    to_revoke[n] = slot.id;
+                    n += 1;
+                }
             }
-            None => false,
+            for id in to_revoke.iter().take(n) {
+                if let Some(c) = self.find_mut(*id) {
+                    c.revoked = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return true;
+            }
         }
     }
 

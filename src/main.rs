@@ -16,8 +16,9 @@ mod gpio;
 #[cfg(not(test))]
 mod pwm;
 #[cfg(not(test))]
-#[cfg(not(test))]
 mod rmt;
+mod action;
+mod net;
 mod abi;
 mod broker;
 mod cap;
@@ -191,6 +192,18 @@ fn dispatch_batch(caller: u8, frames: &[&[u8]]) {
     });
 }
 
+/// Flash-patched action plan (see tools/nl_plan.py); default count=0 -> built-in breathing.
+#[no_mangle]
+#[used]
+#[link_section = ".rodata.plan"]
+pub static PLAN_BLOB: [u8; 11 + 12 * action::MAX_STEPS] = {
+    let mut a = [0u8; 11 + 12 * action::MAX_STEPS];
+    a[0] = b'A'; a[1] = b'G'; a[2] = b'P'; a[3] = b'L';
+    a[4] = b'A'; a[5] = b'N'; a[6] = b'0'; a[7] = b'1';
+    a[10] = 1;
+    a
+};
+
 #[cfg(not(test))]
 #[inline(never)]
 fn task_loop(id: usize) -> ! {
@@ -198,6 +211,17 @@ fn task_loop(id: usize) -> ! {
     let mut rx = [0u8; 64];
     let mut rx_len = 0usize;
     let mut host_hold = 0u32;
+    let mut plan_buf = [action::default_action(); action::MAX_STEPS];
+    plan_buf[..20].copy_from_slice(&action::default_plan());
+    let mut count = 20usize;
+    let mut repeat = true;
+    let mut custom_plan = false;
+    if let Some((c, r)) = action::parse_blob(&PLAN_BLOB, &mut plan_buf) {
+        count = c;
+        repeat = r;
+        custom_plan = true;
+    }
+    let mut runner = action::PlanRunner::new();
     loop {
         uart::critical(|| {
             uart::write_str(if id == 0 { "T0 tick " } else { "T1 tick " });
@@ -228,10 +252,18 @@ fn task_loop(id: usize) -> ! {
             // Breathing LED on D0 (GPIO13) via capability 3 -> LEDC CH0.
             // Paused while host commands are active so external control wins.
             if host_hold == 0 {
-                let phase = n % 1000;
-                let duty = if phase < 500 { phase / 5 } else { (1000 - phase) / 5 };
                 let broker = unsafe { &mut *core::ptr::addr_of_mut!(BROKER) };
-                let _ = broker.call(3, 0, broker::Op::Write, duty);
+                let now = broker.on_tick_count;
+                let exec = runner.tick(&plan_buf[..count], repeat, broker, 0, now);
+                if let Some((idx, _a, res)) = exec {
+                    if custom_plan {
+                        uart::critical(|| {
+                            uart::write_str("PLAN ");
+                            uart::write_u32(idx as u32);
+                            uart::write_str(match res { Ok(_) => " OK\n", Err(_) => " ER\n" });
+                        });
+                    }
+                }
             } else {
                 host_hold -= 1;
             }

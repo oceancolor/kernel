@@ -53,7 +53,6 @@ const NUM_PINS: usize = 22;
 
 pub struct Broker {
     caps: CapTable,
-    rate: [u8; crate::cap::MAX_CAPS],
     gpio_state: [u8; MAX_GPIOS],
     pwm_freq: [u32; MAX_PWM],
     pwm_duty: [u8; MAX_PWM],
@@ -71,7 +70,6 @@ impl Broker {
     pub const fn new() -> Self {
         Self {
             caps: CapTable::new(),
-            rate: [0; crate::cap::MAX_CAPS],
             gpio_state: [0; MAX_GPIOS],
             pwm_freq: [0; MAX_PWM],
             pwm_duty: [0; MAX_PWM],
@@ -91,14 +89,24 @@ impl Broker {
     }
 
     pub fn revoke(&mut self, id: u16) -> bool {
-        // Release all pins claimed by this capability, so a later grant can
-        // reuse them without leftover conflicts.
+        if !self.caps.revoke(id) {
+            return false;
+        }
+        // Release pins held by this capability and cascade-revoked children.
         for slot in self.pin_owner.iter_mut() {
-            if matches!(slot, Some((cap, _)) if *cap == id) {
-                *slot = None;
+            if let Some((cap, _)) = slot {
+                if !self.caps.is_active(*cap) {
+                    *slot = None;
+                }
             }
         }
-        self.caps.revoke(id)
+        true
+    }
+
+    /// Delegate a sub-capability on the same resource with a subset of
+    /// permissions to `new_owner`; parent revocation cascades to it.
+    pub fn delegate(&mut self, parent_id: u16, new_owner: u8, perms: u8) -> Option<u16> {
+        self.caps.delegate(parent_id, new_owner, perms)
     }
 
     /// Exclusive physical-pin ownership check across all device types.
@@ -107,7 +115,14 @@ impl Broker {
             return Err(Error::BadArg);
         }
         match self.pin_owner[pin as usize] {
-            Some((owner_cap, _)) if owner_cap != cap_id => Err(Error::InUse),
+            Some((owner_cap, _)) if owner_cap != cap_id => {
+                // Parent and delegated children share lineage pin ownership.
+                if self.caps.root_of(owner_cap) != self.caps.root_of(cap_id) {
+                    Err(Error::InUse)
+                } else {
+                    Ok(())
+                }
+            }
             _ => {
                 self.pin_owner[pin as usize] = Some((cap_id, kind));
                 Ok(())
@@ -116,7 +131,7 @@ impl Broker {
     }
 
     pub fn on_tick(&mut self) {
-        self.rate.fill(0);
+        self.caps.reset_rates();
         self.on_tick_count += 1;
     }
 
@@ -131,12 +146,10 @@ impl Broker {
             self.calls_denied += 1;
             return Err(Error::Denied);
         }
-        let rate_idx = (cap_id - 1) as usize;
-        if self.rate[rate_idx] >= MAX_RATE {
+        if !self.caps.charge_rate(cap_id, MAX_RATE) {
             self.calls_denied += 1;
             return Err(Error::RateLimited);
         }
-        self.rate[rate_idx] += 1;
 
         if self.dry_run {
             return Err(Error::DryRun);
@@ -418,5 +431,39 @@ mod tests {
     #[test]
     fn capability_broker_enforces_boundaries() {
         assert!(selftest());
+    }
+
+    #[test]
+    fn delegation_subset_and_cascade_revoke() {
+        let mut b = Broker::new();
+        let write = Perm::Write as u8;
+        let all = (Perm::Read as u8) | write | (Perm::Configure as u8);
+        let parent = b.grant(Resource::Gpio(2), 0, write).unwrap();
+
+        // Cannot escalate beyond the parent's permissions.
+        assert!(b.delegate(parent, 1, all).is_none());
+        // Task 1 gets a write-only sub-capability on the same GPIO.
+        let child = b.delegate(parent, 1, write).unwrap();
+        assert_eq!(b.call(child, 1, Op::Write, 1), Ok(0));
+        assert_eq!(b.call(child, 1, Op::Read, 0), Err(Error::Denied));
+        assert_eq!(b.call(child, 1, Op::Configure, 2), Err(Error::Denied));
+        assert_eq!(b.call(child, 0, Op::Write, 1), Err(Error::Denied)); // wrong owner
+        assert_eq!(b.call(child, 1, Op::Write, 2), Err(Error::BadArg));
+
+        // Sub-capability on a sub-resource (PWM duty write only) works too.
+        let pwm_parent = b.grant(Resource::Pwm(0), 0, all).unwrap();
+        let pwm_child = b.delegate(pwm_parent, 2, write).unwrap();
+        assert_eq!(b.call(pwm_child, 2, Op::Write, 60), Ok(0));
+        assert_eq!(b.call(pwm_child, 2, Op::Configure, 1000), Err(Error::Denied));
+
+        // Grandchild + cascading revocation of the parent chain.
+        let grandchild = b.delegate(child, 3, write).unwrap();
+        assert_eq!(b.call(grandchild, 3, Op::Write, 0), Ok(1));
+        assert!(b.revoke(parent));
+        assert_eq!(b.call(child, 1, Op::Write, 1), Err(Error::Denied));
+        assert_eq!(b.call(grandchild, 3, Op::Write, 1), Err(Error::Denied));
+        // GPIO2 was released on revoke so another root capability can claim it.
+        let fresh = b.grant(Resource::Gpio(2), 4, write).unwrap();
+        assert_eq!(b.call(fresh, 4, Op::Write, 1), Ok(0));
     }
 }
