@@ -14,6 +14,40 @@ _vector_table:
 .section .text.start, "ax"
 .global _start
 _start:
+    // Disable ROM-enabled watchdogs: RTC WDT + TIMG0/1 MWDT. Both WDT_EN and
+    // FLASHBOOT_MOD_EN must be cleared, otherwise flash-boot protection keeps
+    // resetting the chip ~1s after boot.
+    li t1, 0x50d83aa1           // common WDT write-protect key
+    li t0, 0x60008000           // RTC_CNTL_BASE
+    sw t1, 0xa8(t0)             // RTC_CNTL_WDTWPROTECT unlock
+    lw t2, 0x90(t0)             // RTC_CNTL_WDTCONFIG0
+    li t3, 0x7fffefff           // clear WDT_EN(31) + FLASHBOOT_MOD_EN(12)
+    and t2, t2, t3
+    sw t2, 0x90(t0)
+    sw zero, 0xa8(t0)           // lock
+    // Disable RTC super watchdog (SWD): unlock with 0x8F1D312A, set
+    // SWD_DISABLE(30), clear SWD_AUTO_FEED_EN(31).
+    li t2, 0x8f1d312a
+    sw t2, 0xb0(t0)             // RTC_CNTL_SWD_WPROTECT unlock
+    lw t2, 0xac(t0)             // RTC_CNTL_SWD_CONF
+    li t3, 0x40000000
+    or t2, t2, t3
+    li t3, 0x7fffffff
+    and t2, t2, t3
+    sw t2, 0xac(t0)
+    sw zero, 0xb0(t0)           // lock
+    li t4, 0x6001f000           // TIMG0_BASE
+1:
+    sw t1, 0x64(t4)             // TIMG_WDTWPROTECT unlock
+    lw t2, 0x48(t4)             // TIMG_WDTCONFIG0
+    li t3, 0x7fffbfff           // clear WDT_EN(31) + FLASHBOOT_MOD_EN(14)
+    and t2, t2, t3
+    sw t2, 0x48(t4)
+    sw zero, 0x64(t4)           // lock
+    li t5, 0x1000
+    add t4, t4, t5              // TIMG1_BASE
+    li t6, 0x60021000
+    bltu t4, t6, 1b
     la sp, _stack_top
     la a0, _bss_start
     la a1, _bss_end

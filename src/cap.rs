@@ -11,6 +11,8 @@ pub enum Resource {
     I2c(u8),
     Pwm(u8),
     Adc(u8),
+    Rmt(u8), // WS2812 / pulse train channel
+    Ir(u8),  // NEC infrared with 38 kHz carrier
 }
 
 #[allow(dead_code)]
@@ -73,6 +75,10 @@ impl CapTable {
             Some(c) => !c.revoked && c.owner == caller && (c.perms & (need as u8)) != 0,
             None => false,
         }
+    }
+
+    pub fn resource_of(&self, id: u16) -> Option<Resource> {
+        self.find(id).map(|c| c.resource)
     }
 
     pub fn revoke(&mut self, id: u16) -> bool {

@@ -14,9 +14,9 @@ const INT_CLR: u32 = 0x7C;
 const CPU_INT_ENABLE: u32 = 0x104;
 const CPU_INT_CLEAR: u32 = 0x10C;
 
-/// 80 MHz APB / 80 = 1 MHz counter clock; 10_000 ticks = 10 ms.
+/// TIMG0 T0 alarm interval: ~10-25 ms on real silicon with divider=80.
 const TICK_INTERVAL: u32 = 10_000;
-// divider=80, ALARM_EN(10), AUTORELOAD(29), INCREASE(30): count 0 -> 10000
+// divider=80, ALARM_EN(10), AUTORELOAD(29), INCREASE(30): count 0 -> alarm
 const BASE_CFG: u32 = (80 << 13) | (1 << 10) | (1 << 29) | (1 << 30);
 
 pub fn init() {
@@ -45,7 +45,7 @@ pub fn ack(cpu_int: u32) {
     // Clear peripheral source first, then re-arm ALARM_EN (auto-cleared on
     // alarm), finally deassert the level interrupt at the CPU matrix.
     write(TIMG0_BASE + INT_CLR, 1);
-    // AUTORELOAD already reloaded the counter from T0LOADLO on alarm; just
+    // AUTORELOAD already reloaded the counter from T0LOADLO on alarm; only
     // re-arm ALARM_EN (cleared automatically by hardware on alarm).
     write(TIMG0_BASE + T0CONFIG, BASE_CFG | (1 << 31));
     write(INTR_BASE + CPU_INT_CLEAR, 1 << cpu_int);

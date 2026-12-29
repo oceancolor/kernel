@@ -4,6 +4,10 @@
 #![allow(dead_code)] // peripheral/IRQ map used incrementally by milestone
 
 pub const UART0_BASE: u32 = 0x6000_0000;
+pub const GPIO_BASE: u32 = 0x6000_4000;
+pub const IO_MUX_BASE: u32 = 0x6000_9000;
+pub const RMT_BASE: u32 = 0x6001_6000;
+pub const LEDC_BASE: u32 = 0x6001_9000;
 pub const TIMG0_BASE: u32 = 0x6001_F000;
 pub const INTR_BASE: u32 = 0x600C_2000;
 pub const SYSTEM_BASE: u32 = 0x600C_0000;

@@ -15,9 +15,9 @@ IMG = BUILD / "kernel.bin"
 FLASH = BUILD / "flash.bin"
 QEMU = ROOT / ".tools" / "qemu" / "bin" / "qemu-system-riscv32.exe"
 FLASH_SIZE = 4 * 1024 * 1024
-# QEMU's esp32c3 ROM bootloader loads the image from flash offset 0x0.
-# Real ESP32-C3 silicon loads the 2nd-stage image from 0x1000; keep that in
-# mind when flashing hardware later.
+# ESP32-C3 ROM bootloader loads the 2nd-stage image from flash offset 0x0
+# (both on QEMU and on real silicon; old ESP-IDF v4.3 docs mentioning 0x1000
+# are outdated). Our image runs directly from IRAM, so it can be flashed here.
 BOOTLOADER_OFFSET = 0x0
 
 
@@ -35,7 +35,9 @@ def main():
     run(["cargo", "build", "--release", "--target", "riscv32imc-unknown-none-elf"], cwd=ROOT)
     run([
         sys.executable, "-m", "esptool", "--chip", "esp32c3",
-        "elf2image", "--version", "2", "-o", IMG, ELF,
+        "elf2image", "--version", "2",
+        "--flash-mode", "dio", "--flash-freq", "40m", "--flash-size", "4MB",
+        "-o", IMG, ELF,
     ], cwd=ROOT)
 
     app = IMG.read_bytes()
@@ -77,8 +79,28 @@ def main():
     print("--- end (exit code:", rc, ") ---")
 
     required = [
-        "kernel boot", "SELFTEST PASS",
+        "kernel boot", "SELFTEST PASS", "CAPS gpio=1 uart=2 pwm=3 rmt=4 ir=5",
         "T0 tick 0", "T1 tick 0", "T0 tick 1", "T1 tick 1",
+        "ABI0 C:1:R:0 => OK:0",
+        "ABI0 C:1:R:0 => OK:0",
+        "ABI0 C:1:X:0 => OK:0",
+        "ABI0 C:2:R:0 => ER:DENY",
+        "ABI0 C:9:W:1 => ER:CAP",
+        "ABI0 C:1:W:2 => ER:ARG",
+        "ABI0 C:2:W:10 => ",
+        "ABI0 C:3:X:1000 => OK:0",
+        "ABI0 C:3:W:100 => OK:0",
+        "ABI0 C:3:W:50 => OK:0",
+        "ABI0 C:3:R:0 => OK:50",
+        "ABI0 C:3:W:101 => ER:ARG",
+        "ABI0 C:4:X:9 => ER:ARG",
+        "ABI0 C:4:X:3 => ER:INUSE",
+        "ABI0 C:4:X:7 => OK:0",
+        "ABI0 C:4:W:255000 => OK:0",
+        "ABI0 C:5:X:6 => OK:0",
+        "ABI0 C:5:W:16777215 => OK:0",
+        "ABI1 C:1:R:0 => ER:DENY",
+        "ABI1 C:3:W:50 => ER:DENY",
     ]
     missing = [s for s in required if s not in out]
     if missing:
