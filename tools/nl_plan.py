@@ -135,24 +135,25 @@ def right_beat_pattern(text: str, loop_flag: bool) -> tuple[list[Step], bool] | 
     while total_beats > 1 and 2 + 3 * total_beats > MAX_STEPS:
         total_beats -= 1
 
-    on_ms = max(40, int(beat_ms * 0.62))     # flash on for 62% of beat
-    off_ms = max(20, beat_ms - on_ms)        # remaining beat off (min 1 tick on hw)
+    # Left "一直亮/每一拍都亮/常亮/持续亮" => hold steady weak duty on every beat.
+    left_steady = any(k in left_part for k in ("一直亮", "常亮", "持续亮", "每一拍都亮", "每拍都亮", "一直开着", "都亮"))
+    on_ms = max(40, int(beat_ms * 0.62))
+    off_ms = max(20, beat_ms - on_ms)
     steps: list[Step] = [Step(3, "X", 1000, 20), Step(6, "X", 1000, 20)]
     for b in range(1, total_beats + 1):
-        left_d = left_duty if b <= left_n else 0
-        r_duty = right_map.get(b, 0)
-        if left_d:
-            steps.append(Step(3, "W", left_d, on_ms))
-            steps.append(Step(3, "W", 0, 0))  # 1-tick gap to set right
-            steps.append(Step(6, "W", r_duty, off_ms))
+        ld = left_duty if (left_steady or b <= left_n) else 0
+        rd = right_map.get(b, 0)
+        if rd > 0:
+            # Set left for this beat first, then right ON for on_ms; during right's
+            # remaining off window, left stays at `ld` (never forced to 0 here).
+            steps.append(Step(3, "W", ld, 0))
+            steps.append(Step(6, "W", rd, on_ms))
+            steps.append(Step(6, "W", 0, off_ms if not left_steady else beat_ms - on_ms))
         else:
-            # No left pulse this beat; let right flash full beat window
-            steps.append(Step(6, "W", r_duty, on_ms if r_duty else beat_ms))
-            steps.append(Step(6, "W", 0, off_ms if r_duty else 0))
-            steps.append(Step(3, "W", 0, 0))
-    auto_loop = True if loop_flag else loop_flag
+            steps.append(Step(6, "W", 0, 0))
+            steps.append(Step(3, "W", ld, beat_ms))
+    auto_loop = True
     return steps[:MAX_STEPS], auto_loop
-
 
 def phrase_steps(phrase: str) -> list[Step]:
     p = phrase.strip().lower()
