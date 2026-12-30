@@ -22,6 +22,8 @@ mod net;
 mod link;
 mod toolcall;
 mod adpcm;
+#[cfg(not(test))]
+mod uart1;
 mod abi;
 mod broker;
 mod cap;
@@ -55,7 +57,9 @@ static mut TASK_STACKS: [AlignedStack; MAX_TASKS] =
     [AlignedStack([0; STACK_WORDS]); MAX_TASKS];
 
 #[cfg(not(test))]
-static mut PLAN_BUF: [action::Action; action::MAX_STEPS] = [action::default_action(); action::MAX_STEPS];
+
+#[cfg(not(test))]
+static mut EXT_ACTIONS: [action::Action; action::MAX_STEPS] = [action::default_action(); action::MAX_STEPS];
 #[cfg(not(test))]
 static mut SCHED: Scheduler = Scheduler::new();
 #[cfg(not(test))]
@@ -80,6 +84,10 @@ pub extern "C" fn kernel_main() -> ! {
         panic!("kernel selftest failed");
     }
     uart::write_str("SELFTEST PASS\n");
+    uart1::init(5, 4);
+    let u1_ok = uart1_selftest();
+    uart::write_str("U1SELFTEST ");
+    uart::write_str(if u1_ok { "PASS\n" } else { "FAIL\n" });
     timer::init();
 
     let s = unsafe { &mut *core::ptr::addr_of_mut!(SCHED) };
@@ -201,6 +209,52 @@ fn dispatch_batch(caller: u8, frames: &[&[u8]]) {
     });
 }
 
+/// On-chip UART1 loopback verification (no jumper wires needed).
+#[cfg(not(test))]
+fn uart1_selftest() -> bool {
+    use link::{Frame, LinkDecoder, CH_CTRL};
+    uart1::set_loopback(true);
+    uart1::drain_rx();
+    let f = Frame::new(CH_CTRL, 77, b"uart1-selftest").unwrap();
+    let mut tx = [0u8; link::OVERHEAD + 32];
+    let n = f.encode(&mut tx).unwrap();
+    let mut dec = LinkDecoder::new();
+    let mut got_ok = false;
+    // Write bytes progressively while polling RX so internal loopback cannot overflow RX FIFO
+    for &b in &tx[..n] {
+        uart1::tx_byte(b);
+        for _ in 0..3000 {
+            if let Some(rb) = uart1::read_byte_if_available() {
+                if let Some(rf) = dec.push_byte(rb) {
+                    if rf.channel == CH_CTRL && rf.seq == 77 && rf.len == f.len && rf.data[..rf.len] == f.data[..f.len] {
+                        got_ok = true;
+                    }
+                }
+            }
+            if got_ok { break; }
+        }
+        if got_ok { break; }
+    }
+    for _ in 0..200_000 {
+        if got_ok { break; }
+        if let Some(rb) = uart1::read_byte_if_available() {
+            if let Some(rf) = dec.push_byte(rb) {
+                if rf.channel == CH_CTRL && rf.seq == 77 && rf.data[..rf.len] == f.data[..f.len] {
+                    got_ok = true;
+                }
+            }
+        }
+    }
+    uart1::set_loopback(false);
+    uart1::drain_rx();
+    got_ok
+}
+
+fn payload_wants_loop(payload: &[u8]) -> bool {
+    payload.windows(10).any(|w| w == b"\"loop\":true")
+        || payload.windows(11).any(|w| w == b"\"loop\": true")
+}
+
 /// Flash-patched action plan (see tools/nl_plan.py); default count=0 -> built-in breathing.
 #[no_mangle]
 #[used]
@@ -214,14 +268,89 @@ pub static mut PLAN_BLOB: [u8; 11 + 12 * action::MAX_STEPS] = {
 };
 
 #[cfg(not(test))]
+fn send_link_reply(json: &[u8]) {
+    if let Some(f) = link::Frame::new(link::CH_CTRL, 0, json) {
+        let mut buf = [0u8; link::OVERHEAD + 64];
+        if let Some(n) = f.encode(&mut buf) {
+            uart1::write_bytes(&buf[..n]);
+        }
+    }
+}
+
+/// Pump UART1 RX bytes through LinkDecoder -> toolcall JSON -> PlanRunner.
+/// Bounded per-iteration byte budget so heavy RX cannot starve local timing.
+#[cfg(not(test))]
+#[allow(clippy::too_many_arguments)]
+fn pump_uart1(
+    ext_plan: &mut [action::Action; action::MAX_STEPS],
+    ext_runner: &mut action::PlanRunner,
+    ext_count: &mut usize,
+    ext_repeat: &mut bool,
+    ext_active: &mut bool,
+    ext_cycles_seen: &mut u32,
+    host_hold: &mut u32,
+) {
+    use link::LinkDecoder;
+    // Static decoder (~530 B) kept out of task stack.
+    static mut LINK_DEC: LinkDecoder = LinkDecoder::new();
+    let dec = unsafe { &mut *core::ptr::addr_of_mut!(LINK_DEC) };
+
+    let mut budget = 64usize; // bytes per task iteration at 115200 is plenty
+    while budget > 0 {
+        budget -= 1;
+        let Some(b) = uart1::read_byte_if_available() else { break };
+        if let Some(frame) = dec.push_byte(b) {
+            if frame.channel == link::CH_CTRL {
+                let n = toolcall::parse_tool_json(&frame.data[..frame.len], ext_plan);
+                match n {
+                    Ok(cnt) => {
+                        ext_runner.reset();
+                        *ext_count = cnt;
+                        *ext_repeat = payload_wants_loop(&frame.data[..frame.len]);
+                        *ext_cycles_seen = 0;
+                        *ext_active = true;
+                        *host_hold = 600; // silence local breathing while external plan is active
+                        uart::critical(|| {
+                            uart::write_str("UART1 TOOL count=");
+                            uart::write_u32(cnt as u32);
+                            uart::write_byte(b'\n');
+                        });
+                        let mut resp = [0u8; 64];
+                        let mut pos = 0usize;
+                        let prefix = b"{\"accepted\":true,\"count\":";
+                        resp[pos..pos + prefix.len()].copy_from_slice(prefix);
+                        pos += prefix.len();
+                        let mut v = cnt as u32;
+                        if v == 0 { resp[pos] = b'0'; pos += 1; } else {
+                            let mut digits = [0u8; 10];
+                            let mut di = 10;
+                            while v > 0 { di -= 1; digits[di] = b'0' + (v % 10) as u8; v /= 10; }
+                            let dl = 10 - di;
+                            resp[pos..pos + dl].copy_from_slice(&digits[di..]);
+                            pos += dl;
+                        }
+                        resp[pos] = b'}'; pos += 1;
+                        send_link_reply(&resp[..pos]);
+                    }
+                    Err(_) => {
+                        send_link_reply(b"{\"accepted\":false,\"err\":\"PARSE\"}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(test))]
 #[inline(never)]
 fn task_loop(id: usize) -> ! {
     let mut n = 0u32;
     let mut rx = [0u8; 64];
     let mut rx_len = 0usize;
     let mut host_hold = 0u32;
-    let plan_buf = unsafe { &mut *core::ptr::addr_of_mut!(PLAN_BUF) };
-    plan_buf[..20].copy_from_slice(&action::default_plan());
+    let mut local_plan = [action::default_action(); action::MAX_STEPS];
+    local_plan[..20].copy_from_slice(&action::default_plan());
+    let plan_buf = &mut local_plan;
     let mut count = 20usize;
     let mut repeat = true;
     let mut custom_plan = false;
@@ -231,6 +360,12 @@ fn task_loop(id: usize) -> ! {
         custom_plan = true;
     }
     let mut runner = action::PlanRunner::new();
+    let mut ext_runner = action::PlanRunner::new();
+    let ext_plan = unsafe { &mut *core::ptr::addr_of_mut!(EXT_ACTIONS) };
+    let mut ext_count = 0usize;
+    let mut ext_repeat = false;
+    let mut ext_active = false;
+    let mut ext_cycles_seen = 0u32;
     loop {
         uart::critical(|| {
             uart::write_str(if id == 0 { "T0 tick " } else { "T1 tick " });
@@ -258,23 +393,34 @@ fn task_loop(id: usize) -> ! {
                     rx_len = 0; // drop oversized/malformed line
                 }
             }
-            // Breathing LED on D0 (GPIO13) via capability 3 -> LEDC CH0.
-            // Paused while host commands are active so external control wins.
+            // Poll UART1 physical link (GPIO5 TX / GPIO4 RX) for framed JSON tool calls.
+            pump_uart1(ext_plan, &mut ext_runner, &mut ext_count, &mut ext_repeat, &mut ext_active, &mut ext_cycles_seen, &mut host_hold);
+            if host_hold > 0 {
+                host_hold -= 1;
+            }
+
             if host_hold == 0 {
                 let broker = unsafe { &mut *core::ptr::addr_of_mut!(BROKER) };
                 let now = broker.on_tick_count;
-                let exec = runner.tick(&plan_buf[..count], repeat, broker, 0, now);
-                if let Some((idx, _a, res)) = exec {
-                    if custom_plan {
-                        uart::critical(|| {
-                            uart::write_str("PLAN ");
-                            uart::write_u32(idx as u32);
-                            uart::write_str(match res { Ok(_) => " OK\n", Err(_) => " ER\n" });
-                        });
+                if ext_active {
+                    // Run externally commanded (LLM) action plan non-blocking via ticks.
+                    ext_runner.tick(&ext_plan[..ext_count], ext_repeat, broker, 0, now);
+                    if !ext_repeat && ext_runner.cycles > ext_cycles_seen {
+                        ext_active = false; // finished one-shot plan -> resume local breathing
+                        send_link_reply(b"{\"done\":true}");
+                    }
+                } else {
+                    let exec = runner.tick(&plan_buf[..count], repeat, broker, 0, now);
+                    if let Some((idx, _a, res)) = exec {
+                        if custom_plan {
+                            uart::critical(|| {
+                                uart::write_str("PLAN ");
+                                uart::write_u32(idx as u32);
+                                uart::write_str(match res { Ok(_) => " OK\n", Err(_) => " ER\n" });
+                            });
+                        }
                     }
                 }
-            } else {
-                host_hold -= 1;
             }
         }
         n += 1;
@@ -313,11 +459,16 @@ pub extern "C" fn trap_handler(current_sp: u32) -> u32 {
 pub extern "C" fn exception_handler(frame_sp: u32) {
     let cause: u32;
     unsafe { asm!("csrr {}, mcause", out(reg) cause) };
-    let mepc = unsafe { core::ptr::read_volatile((frame_sp + 128) as *const u32) };
+    let mut mepc: u32 = 0;
+    let mut mtval: u32 = 0;
+    unsafe { asm!("csrr {}, mepc", out(reg) mepc); asm!("csrr {}, mtval", out(reg) mtval); }
+    let _ = frame_sp;
     uart::write_str("EXCEPTION mcause=");
     uart::write_u32(cause);
     uart::write_str(" mepc=");
     uart::write_u32(mepc);
+    uart::write_str(" mtval=");
+    uart::write_u32(mtval);
     uart::write_byte(b'\n');
 }
 

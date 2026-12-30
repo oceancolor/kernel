@@ -264,6 +264,8 @@ impl SeqTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::Broker;
+    use crate::cap::{Perm, Resource};
     use std::vec;
     use std::vec::Vec;
 
@@ -337,5 +339,40 @@ mod tests {
         assert_eq!(st.observe(10), 3); // 7,8,9 lost
         assert_eq!(st.observe(0), 0); // backward jump treated as reorder, not loss
         assert_eq!(st.observe(1), 0);
+    }
+
+    #[test]
+    fn end_to_end_wire_json_to_broker() {
+        // Net core -> main core: framed JSON tool calls, sent with split chunks + noise.
+        let payload = br#"{"think":"turn on left LED half brightness","actions":[{"cap":3,"op":"W","arg":50},{"cap":99,"op":"W","arg":1}]}"#;
+        let f = Frame::new(CH_CTRL, 9, payload).unwrap();
+        let mut wire = [0u8; OVERHEAD + 512];
+        let n = f.encode(&mut wire).unwrap();
+
+        let mut dec = LinkDecoder::new();
+        let mut decoded = None;
+        // feed first 7 bytes then remaining bytes separately (partial packet arrival)
+        for &b in wire[..7].iter() {
+            assert!(dec.push_byte(b).is_none());
+        }
+        for &b in wire[7..n].iter() {
+            if let Some(fr) = dec.push_byte(b) { decoded = Some(fr); }
+        }
+        let frame = decoded.expect("frame decoded after split stream");
+        assert_eq!(frame.channel, CH_CTRL);
+
+        let mut actions = [crate::action::default_action(); crate::action::MAX_STEPS];
+        let cnt = crate::toolcall::parse_tool_json(&frame.data[..frame.len], &mut actions).unwrap();
+        assert_eq!(cnt, 2);
+
+        let mut b = Broker::new();
+        let all = (Perm::Read as u8) | (Perm::Write as u8) | (Perm::Configure as u8);
+        // Seed same cap IDs as kernel_main: 1=Gpio, 2=Uart, 3=Pwm(0).
+        b.grant(Resource::Gpio(3), 0, all).unwrap();
+        b.grant(Resource::Uart(0), 0, Perm::Write as u8).unwrap();
+        b.grant(Resource::Pwm(0), 0, all).unwrap();
+        assert_eq!(actions[0].cap, 3);
+        let (ok, err) = crate::toolcall::execute_now(&actions[..cnt], &mut b, 0);
+        assert_eq!((ok, err), (1, 1)); // cap 3 PWM duty 50 OK, cap 99 invalid rejected
     }
 }
