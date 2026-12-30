@@ -88,7 +88,9 @@ ESP32-C3 只有 **UART0 和 UART1 两个硬件串口**。分配方案（避开 U
 | 拍鸟器摄像头（挂网核） | — | 网核 DVP 脚（建议 S3） | 视频流不经主控 UART 转发 |
 
 **板间帧格式**（小端）：
-`0xA5 0x5A | ver:u8 | ch:u8 | seq:u8 | len:u16 | payload[len] | crc16:u16`
+`0xA5 0x5A | ver:u8 | ch:u8 | seq:u8 | len:u16 | hdr_chk:u8 | payload[len] | crc16:u16`
+
+- `hdr_chk = ver ^ ch ^ seq ^ len_lo ^ len_hi ^ 0xFF`：让假 magic 头在第 6 字节头内即可被拒绝，并在重同步时回放残余字节，防止假头吞掉紧随其后的真帧 `0xA5 0x5A`。CRC16 为 CCITT-FALSE（poly `0x1021`、初值 `0xFFFF`），覆盖 5 字节头字段与全部 payload。
 
 ### 3.3 链路带宽与接口选型测算
 
@@ -302,7 +304,7 @@ PIR 热释电 / 毫米波雷达 / 光敏 / 按键
 
 ## 8. 近期里程碑与实施顺序建议
 
-1. **M4-B（板间链路与 agent 执行运行时，纯软件先行）**：写 `src/link.rs`（分帧/CRC16/流通道/重传状态机 + 宿主测试）和 JSON tool-call 解析器，打通 `PlanRunner`。
+1. **M4-B（板间链路与 agent 执行运行时，部分已完成）**：已实现 `src/link.rs`（CRC16、hdr_chk、粘包/半包/坏帧重同步、序号丢包统计）、`src/toolcall.rs`（支持单对象、数组、`{"think":...,"actions":[...]}` 包装与 Markdown ```json 围栏解析，严格数值类型与越界拒绝，直接映射到 `Broker` 执行）和 `src/adpcm.rs`（IMA-ADPCM 纯整数 4:1 压缩编解码，双端状态同步）。宿主测试总数已达 30 项全部通过；下一步对接 UART1 物理串口收发。
 2. **M5-A（网络核 ESP-IDF 固件）**：基于 ESP-IDF 写 `net-bridge` 固件，先实现 Wi-Fi STA + UART1 帧透传 + WSS 连通 Echo 测试服务器；买一块 C3 开发板当网核原型（与 USB-TTL 同批下单）。
 3. **M5-B（哈基米最小闭环）**：接 INMP441 麦克风 + MAX98357A 功放/蜂鸣器，实现「说话 → ASR/文本模型 → 文本 tool calls → 动作计划 + 音效」。
 4. **M5-C（拍鸟器原型）**：S3 网核接 OV2640 与 PIR，主控做触发冷却与时段控制，手机先跑局域网直连图库与抓拍通知。

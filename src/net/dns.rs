@@ -102,8 +102,6 @@ pub fn read_name(buf: &[u8], start: usize, out: &mut [u8]) -> Result<usize, Erro
         if len == 0 {
             if out_pos == 0 {
                 // root name only valid for non-question names; allow empty
-            } else {
-                out_pos -= 1; // drop trailing dot
             }
             return Ok(end_off.unwrap_or(pos + 1));
         }

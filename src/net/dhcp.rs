@@ -27,7 +27,7 @@ pub struct DhcpOffer {
 
 /// Build a DHCP Discover (option 53=1) from a given MAC / transaction id.
 pub fn build_discover(xid: u32, mac: [u8; 6], out: &mut [u8]) -> Option<usize> {
-    let len = build_base(xid, mac, out)?;
+    build_base(xid, mac, out)?;
     let mut i = BOOTP_LEN + 4;
     i = push_option(out, i, 53, &[DHCP_DISCOVER])?;
     i = push_option(out, i, 55, &[1, 3, 6])?; // parameter request: mask, router, dns
@@ -43,13 +43,12 @@ pub fn build_request(
     server_id: Ipv4Addr,
     out: &mut [u8],
 ) -> Option<usize> {
-    let len = build_base(xid, mac, out)?;
+    build_base(xid, mac, out)?;
     let mut i = BOOTP_LEN + 4;
     i = push_option(out, i, 53, &[DHCP_REQUEST])?;
     i = push_option(out, i, 50, &requested.0)?;
     i = push_option(out, i, 54, &server_id.0)?;
     out[i] = 255;
-    let _ = len;
     Some(i + 1)
 }
 
