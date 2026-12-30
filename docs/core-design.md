@@ -304,7 +304,7 @@ PIR 热释电 / 毫米波雷达 / 光敏 / 按键
 
 ## 8. 近期里程碑与实施顺序建议
 
-1. **M4-B（板间链路与 agent 执行运行时，部分已完成）**：已实现 `src/link.rs`（CRC16、hdr_chk、粘包/半包/坏帧重同步、序号丢包统计）、`src/toolcall.rs`（支持单对象、数组、`{"think":...,"actions":[...]}` 包装与 Markdown ```json 围栏解析，严格数值类型与越界拒绝，直接映射到 `Broker` 执行）和 `src/adpcm.rs`（IMA-ADPCM 纯整数 4:1 压缩编解码，双端状态同步）。宿主测试总数已达 30 项全部通过；已新增 UART1 物理驱动 `src/uart1.rs`（UART1 基址 `0x60001000`，XTAL 40 MHz 时钟分频 115200 8N1，TX=GPIO5 / RX=GPIO4 经 GPIO 矩阵信号 9 路由，RX 开内部上拉，禁用 UART1 中断并采用有界 FIFO 超时防死循环），已接入任务 0 实时收发、link 解码与 toolcall 动作执行并通过 CH_CTRL 回执。
+1. **M4-B（板间链路与 agent 执行运行时，部分已完成）**：已实现 `src/link.rs`（CRC16、hdr_chk、粘包/半包/坏帧重同步、序号丢包统计）、`src/toolcall.rs`（支持单对象、数组、`{"think":...,"actions":[...]}` 包装与 Markdown ```json 围栏解析，严格数值类型与越界拒绝，直接映射到 `Broker` 执行）和 `src/adpcm.rs`（IMA-ADPCM 纯整数 4:1 压缩编解码，双端状态同步）。宿主测试总数已达 30 项全部通过；已新增 UART1 物理驱动 `src/uart1.rs`（UART1 基址 `0x60010000`，XTAL 40 MHz 时钟分频 115200 8N1，TX=GPIO5 / RX=GPIO4 经 GPIO 矩阵信号 9 路由，RX 开内部上拉，禁用 UART1 中断并采用有界 FIFO 超时防死循环），已接入任务 0 实时收发、link 解码与 toolcall 动作执行并通过 CH_CTRL 回执。注意 UART1 基址为 **`0x60010000`**（不是常见的 `0x60001000`，已通过真机 loopback 自检 `U1SELFTEST PASS` 验证），且自检需在 `timer::init()` 前执行。
 2. **M5-A（网络核 ESP-IDF 固件）**：基于 ESP-IDF 写 `net-bridge` 固件，先实现 Wi-Fi STA + UART1 帧透传 + WSS 连通 Echo 测试服务器；买一块 C3 开发板当网核原型（与 USB-TTL 同批下单）。
 3. **M5-B（哈基米最小闭环）**：接 INMP441 麦克风 + MAX98357A 功放/蜂鸣器，实现「说话 → ASR/文本模型 → 文本 tool calls → 动作计划 + 音效」。
 4. **M5-C（拍鸟器原型）**：S3 网核接 OV2640 与 PIR，主控做触发冷却与时段控制，手机先跑局域网直连图库与抓拍通知。
