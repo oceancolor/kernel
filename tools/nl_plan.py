@@ -79,6 +79,81 @@ def breathe(cycles: int = 2) -> list[Step]:
     return steps
 
 
+
+BRIGHT_WORDS = {
+    "最弱光": 6, "最弱": 6,
+    "弱光": 20, "微亮": 20, "弱": 20,
+    "半亮": 50, "一半": 50,
+    "强光": 100, "最亮": 100, "全亮": 100,
+}
+
+
+def right_beat_pattern(text: str, loop_flag: bool) -> tuple[list[Step], bool] | None:
+    """Handle left/right multi-beat patterns with 拍 or 下 indices.
+
+    Supports 4/4 meter (or 3/4, 2/4), 每秒N次 frequency, and phrases like:
+    以4/4拍为节奏，以每秒2次为频率，左边最弱光一直闪，右边弱光闪第1拍、强光闪第3拍，一直持续这个
+    """
+    if not any(k in text for k in ("左边", "左", "右边", "右")):
+        return None
+    right_map: dict[int, int] = {}
+    for m in re.finditer(r"(最弱光|最弱|弱光|微亮|强光|最亮|全亮|半亮)[，、\s]*闪第([一二三四五六七八九十\d]+)[下拍]", text):
+        duty = BRIGHT_WORDS[m.group(1)]
+        b_str = m.group(2)
+        beat_idx = int(b_str) if b_str.isdigit() else CN_NUM.get(b_str, 0)
+        if beat_idx >= 1:
+            right_map[beat_idx] = duty
+
+    # Meter like 4/4 -> beats per bar = 4
+    meter_m = re.search(r"(\d+)\s*/\s*\d+\s*拍", text)
+    beats = int(meter_m.group(1)) if meter_m else 4
+
+    # Frequency like 每秒2次 -> beat duration = 1000/2 = 500ms
+    freq_m = re.search(r"每秒(\d+(?:\.\d+)?)次", text)
+    if freq_m:
+        beat_ms = max(80, int(round(1000.0 / float(freq_m.group(1)))))
+    else:
+        beat_ms = 400
+
+    if not right_map and "右边" not in text:
+        return None
+
+    # Left duty & flash count ("左边最弱光一直闪" -> every beat; "闪4下" -> N beats)
+    left_duty = 6
+    for k in ("最弱光", "最弱", "弱光", "微亮", "半亮", "强光", "最亮", "全亮"):
+        if k in text.split("右边")[0]:
+            left_duty = BRIGHT_WORDS[k]
+            break
+    left_part = text.split("右边")[0]
+    left_n = beats
+    if "闪" in left_part and "一直" not in left_part:
+        lm = re.search(r"闪(\d+|[一二三四五六七八九十]+)下", left_part)
+        if lm:
+            left_n = parse_count(lm.group(1), default=beats)
+
+    total_beats = max(beats, max(right_map.keys(), default=1), left_n)
+    while total_beats > 1 and 2 + 3 * total_beats > MAX_STEPS:
+        total_beats -= 1
+
+    on_ms = max(40, int(beat_ms * 0.62))     # flash on for 62% of beat
+    off_ms = max(20, beat_ms - on_ms)        # remaining beat off (min 1 tick on hw)
+    steps: list[Step] = [Step(3, "X", 1000, 20), Step(6, "X", 1000, 20)]
+    for b in range(1, total_beats + 1):
+        left_d = left_duty if b <= left_n else 0
+        r_duty = right_map.get(b, 0)
+        if left_d:
+            steps.append(Step(3, "W", left_d, on_ms))
+            steps.append(Step(3, "W", 0, 0))  # 1-tick gap to set right
+            steps.append(Step(6, "W", r_duty, off_ms))
+        else:
+            # No left pulse this beat; let right flash full beat window
+            steps.append(Step(6, "W", r_duty, on_ms if r_duty else beat_ms))
+            steps.append(Step(6, "W", 0, off_ms if r_duty else 0))
+            steps.append(Step(3, "W", 0, 0))
+    auto_loop = True if loop_flag else loop_flag
+    return steps[:MAX_STEPS], auto_loop
+
+
 def phrase_steps(phrase: str) -> list[Step]:
     p = phrase.strip().lower()
     if not p:
@@ -128,10 +203,23 @@ def phrase_steps(phrase: str) -> list[Step]:
 
 
 def compile_plan(text: str, loop: bool) -> tuple[list[Step], bool]:
-    steps = phrase_steps(text)
+    auto_loop = loop or any(k in text for k in ("一直", "持续", "循环", "不停", "反复"))
+    bp = right_beat_pattern(text, auto_loop)
+    if bp is not None:
+        steps, auto_loop = bp
+    elif text.startswith("raw:"):
+        steps = []
+        for item in text[4:].split(";"):
+            item = item.strip()
+            if not item:
+                continue
+            cap_s, op_s, arg_s, ms_s = item.split(":")
+            steps.append(Step(int(cap_s), op_s, int(arg_s), int(ms_s)))
+    else:
+        steps = phrase_steps(text)
     if not steps or len(steps) > MAX_STEPS:
         raise ValueError(f"动作步数 {len(steps)} 超出 1..{MAX_STEPS} 限制")
-    return steps, loop
+    return steps, auto_loop
 
 
 def patch_elf(src: Path, dst: Path, steps: list[Step], loop: bool) -> None:
@@ -274,9 +362,11 @@ def main() -> int:
     s.setDTR(False)
     s.setRTS(False)
     hard_reset(s)
+    total_ms = sum(s.delay_ms for s in steps)
+    watch_s = min(30.0, max(4.0, total_ms / 1000.0 * (2.0 if loop else 1.0) + 3.0))
     t0 = time.time()
     buf = b""
-    while time.time() - t0 < 4.0:
+    while time.time() - t0 < watch_s:
         chunk = s.read(4096)
         if chunk:
             buf += chunk

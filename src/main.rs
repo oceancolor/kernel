@@ -102,6 +102,7 @@ pub extern "C" fn kernel_main() -> ! {
     let pwm_cap = broker.grant(Resource::Pwm(0), 0, all_perms);
     let rmt_cap = broker.grant(Resource::Rmt(0), 0, all_perms);
     let ir_cap = broker.grant(Resource::Ir(0), 0, all_perms);
+    let pwm1_cap = broker.grant(Resource::Pwm(1), 0, all_perms); // GPIO12 (right LED D4)
     uart::write_str("CAPS gpio=");
     uart::write_u32(gpio_cap.unwrap() as u32);
     uart::write_str(" uart=");
@@ -112,6 +113,8 @@ pub extern "C" fn kernel_main() -> ! {
     uart::write_u32(rmt_cap.unwrap() as u32);
     uart::write_str(" ir=");
     uart::write_u32(ir_cap.unwrap() as u32);
+    uart::write_str(" p1=");
+    uart::write_u32(pwm1_cap.unwrap() as u32);
     uart::write_byte(b'\n');
 
     let frame = s.tasks[0].sp;
